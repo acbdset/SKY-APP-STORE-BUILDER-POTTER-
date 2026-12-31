@@ -1,4 +1,4 @@
- <!DOCTYPE html> 
+<!DOCTYPE html> 
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
@@ -306,6 +306,15 @@
 
   <input id="importJsonInput" type="file" accept="application/json,.json" style="display:none;" />
 
+  <script id="sky-supabase-config-script">
+    const SKY_SUPABASE_CONFIG = {
+      url: "https://cdzskrxtbzniuwrjhfcs.supabase.co",
+      publishableKey: "sb_publishable_JrNhoeB8-LCsaYGUpTgMnw_U_mEL669",
+      table: "sky_store_global_feed"
+    };
+    window.SKY_SUPABASE_CONFIG = SKY_SUPABASE_CONFIG;
+  </script>
+
   <script>
     const STORAGE_KEY = "sky2x_state_v42";
     const LEGACY_KEYS = ["sky2x_state_v41", "sky2x_state_v40", "sky2x_state_v39", "sky2x_state_v38", "sky2x_state_v37", "sky2x_state_v36"];
@@ -315,10 +324,10 @@
     const ADVERT_TTL_DAYS = 366;
     const ADVERT_TTL_MS = ADVERT_TTL_DAYS * DAY_MS;
     const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
-    const UNIFIED_TABLE = "sky_store_global_feed";
+    const UNIFIED_TABLE = (window.SKY_SUPABASE_CONFIG && window.SKY_SUPABASE_CONFIG.table) || "sky_store_global_feed";
     const PAYOUT_CONFIG_RECORD_ID = "GLOBAL-PAYOUT-CONFIG";
-    const DEFAULT_SUPABASE_URL = "https://cdzskrxtbzniuwrjhfcs.supabase.co";
-    const DEFAULT_SUPABASE_ANON_KEY = "";
+    const DEFAULT_SUPABASE_URL = (window.SKY_SUPABASE_CONFIG && window.SKY_SUPABASE_CONFIG.url) || "https://cdzskrxtbzniuwrjhfcs.supabase.co";
+    const DEFAULT_SUPABASE_ANON_KEY = (window.SKY_SUPABASE_CONFIG && window.SKY_SUPABASE_CONFIG.publishableKey) || "";
 
     const MEDIA_LIMITS_MB = { logo: 1.0, screenshot: 1.5, audio: 2.0, video: 3.0, advert: 3.0 };
     const CODE_TYPE_PRESETS = {
@@ -717,16 +726,34 @@
       return syncRecordToUnifiedSupabase({ recordId: PAYOUT_CONFIG_RECORD_ID, recordType: "payout_config", title: "ACCD Global Payout Config", payload: { ownerBankName: state.ownerBankName || "", ownerAccountNumber: state.ownerAccountNumber || "", ownerAccountName: state.ownerAccountName || "", builderGateway: state.builderGateway || "paystack", paystackPublicKey: state.paystackPublicKey || "", monnifyApiKey: state.monnifyApiKey || "", monnifyContractCode: state.monnifyContractCode || "", monnifyPaymentLink: state.monnifyPaymentLink || "", paymentVerifyEndpoint: state.paymentVerifyEndpoint || "", authEndpoint: state.authEndpoint || "", sharedDomain: state.sharedDomain || "", storeLiveUrl: state.storeLiveUrl || "", storeMirrorUrl: state.storeMirrorUrl || "", advertAnnualFee: Number(state.advertAnnualFee || 5000), advertPaymentRequired: Boolean(state.advertPaymentRequired), publishOneTimeFee: Number(state.publishOneTimeFee || 10000), publishPaymentRequired: Boolean(state.publishPaymentRequired), builderApprovals: state.builderApprovals, paymentApprovals: state.paymentApprovals, publishPaidBuilders: state.publishPaidBuilders }, paymentVerified: true });
     }
 
+    function getActiveSupabaseReadConfig() {
+      const cfg = window.SKY_SUPABASE_CONFIG || {};
+      const url = (state.supabaseUrl || cfg.url || DEFAULT_SUPABASE_URL).trim().replace(/\/+$/, "");
+      const apiKey = (state.supabaseKey || cfg.publishableKey || DEFAULT_SUPABASE_ANON_KEY).trim();
+      const table = (cfg.table || state.unifiedTable || UNIFIED_TABLE).trim();
+      return { url, apiKey, table };
+    }
+
+    async function fetchGlobalFeed() {
+      const { url, apiKey, table } = getActiveSupabaseReadConfig();
+      if (!url || !apiKey) return [];
+      const res = await fetch(`${url}/rest/v1/${table}?status=eq.live&select=*&order=created_at.desc&limit=200`, {
+        headers: { apikey: apiKey, Authorization: `Bearer ${apiKey}` }
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const rows = await res.json();
+      return Array.isArray(rows) ? rows : [];
+    }
+    window.fetchGlobalFeed = fetchGlobalFeed;
+
     async function pullUnifiedFeedFromSupabase() {
       pruneExpiredAdverts366(); await flushEdgeQueue();
-      const baseUrl = (state.supabaseUrl || "").trim().replace(/\/+$/, ""), apiKey = (state.supabaseKey || "").trim();
-      if (!baseUrl || !apiKey) { broadcastGlobalFeedToStore(); return { ok: false, summary: "Anon key not set (local & bridge feed active)" }; }
+      const { apiKey } = getActiveSupabaseReadConfig();
+      if (!apiKey) { broadcastGlobalFeedToStore(); return { ok: false, summary: "Publishable/Anon key not set (local & bridge feed active)" }; }
       try {
-        const res = await fetch(`${baseUrl}/rest/v1/${UNIFIED_TABLE}?status=eq.live&select=*&order=created_at.desc&limit=200`, { headers: { apikey: apiKey, Authorization: `Bearer ${apiKey}` } });
-        if (!res.ok) return { ok: false, summary: `HTTP ${res.status}` };
-        const rows = await res.json();
+        const rows = await fetchGlobalFeed();
         let appsAdded = 0, adsAdded = 0, popupsAdded = 0, profilesRestored = 0, expiredCleaned = 0;
-        for (const r of (Array.isArray(rows) ? rows : [])) {
+        for (const r of rows) {
           if (r.status !== "live" || isRecordDeleted(r.record_id) || r.record_type === "deleted") continue;
           if (r.record_type === "advert" && (isAdvertExpired366({ createdAt: r.created_at, updatedAt: r.updated_at }) || (r.expires_at && new Date(r.expires_at).getTime() <= Date.now()))) { markRecordDeleted(r.record_id); deleteRecordFromUnifiedSupabase(r.record_id).catch(() => {}); expiredCleaned++; continue; }
           const p = r.payload || {};
@@ -752,13 +779,13 @@
         state.builderAds = state.builderAds.filter(ad => !isRecordDeleted(ad.id) && !isAdvertExpired366(ad));
         refreshUiAfterPayment();
         return { ok: true, summary: `+${appsAdded} apps, +${adsAdded} ads, +${popupsAdded} popups, +${profilesRestored} profiles, -${expiredCleaned} expired366` };
-      } catch { return { ok: false, summary: "Network/CORS error" }; }
+      } catch (err) { return { ok: false, summary: err?.message || "Network/CORS error" }; }
     }
     window.pullUnifiedFeedFromSupabase = pullUnifiedFeedFromSupabase;
 
     async function testSupabaseUnifiedTable() {
-      const url = (state.supabaseUrl || "").trim().replace(/\/+$/, ""), key = (state.supabaseKey || "").trim();
-      if (!url || !key) { setResult("warn", "Enter Supabase URL and Anon Key first."); return; }
+      const { url, apiKey: key } = getActiveSupabaseReadConfig();
+      if (!url || !key) { setResult("warn", "Enter Supabase URL and Publishable/Anon Key first."); return; }
       if (/^sb_secret_/i.test(key) || /service_role/i.test(key)) { setResult("warn", "Blocked: Never paste service_role or sb_secret_ keys into browser/HTML."); return; }
       const tables = ["sky_store_global_feed", "sky_builder_accounts", "sky_used_receipts", "sky_subscriptions_audit"], checks = [];
       for (const t of tables) {
@@ -1238,7 +1265,7 @@
       if (mainId === "a_apps_ctrl") return buildStoreFeedHtml(false, true);
       if (mainId === "b_messages") return getBuilderMessages(state.builderId).map(m => `<div class="msg-card ${m.read ? "" : "unread"}"><b>${escapeHtml(m.from)}</b>: ${escapeHtml(m.text)}</div>`).join("") || `<div class="result-box info">No messages.</div>`;
       if (mainId === "b_profile_card") return `<div class="stat-grid"><div class="stat-box"><b>${state.apps.filter(a => a.builderId === state.builderId).length}</b><span>Apps</span></div><div class="stat-box"><b>${state.builderAds.length}</b><span>Adverts (366d)</span></div><div class="stat-box"><b>${(state.pendingEdgeQueue || []).length}</b><span>Queued Sync</span></div><div class="stat-box"><b>${isBuilderIdApproved(state.builderId) ? "YES" : "NO"}</b><span>ID Approved</span></div></div>${buildPaymentChannelNoticeHtml("Builder Virtual Account (DVA) & Payout Info", state.publishOneTimeFee || 10000)}<div class="field" style="margin-top:10px;"><label>Gateway</label><select id="inp_gateway"><option value="paystack" ${state.builderGateway === "paystack" ? "selected" : ""}>Paystack</option><option value="monnify" ${state.builderGateway === "monnify" ? "selected" : ""}>Monnify</option></select></div><div class="field"><label>Paystack Public Key (pk_live_... / pk_test_...)</label><input id="inp_paystack_pk" value="${escapeAttr(state.paystackPublicKey)}" /></div><div class="field"><label>Monnify API Key</label><input id="inp_monnify_key" value="${escapeAttr(state.monnifyApiKey)}" /></div><div class="field"><label>Monnify Contract Code</label><input id="inp_monnify_contract" value="${escapeAttr(state.monnifyContractCode)}" /></div><div class="field"><label>Monnify Payment Link</label><input id="inp_monnify_link" value="${escapeAttr(state.monnifyPaymentLink)}" /></div><div class="field"><label>Server Receipt Verify Endpoint (Edge Function)</label><input id="inp_verify_endpoint" value="${escapeAttr(state.paymentVerifyEndpoint)}" /></div><div class="field"><label>Server Owner Lock / Write / Auth Endpoint (Edge Function)</label><input id="inp_auth_endpoint" value="${escapeAttr(state.authEndpoint)}" /></div><div class="field"><label>Owner Bank</label><input id="inp_owner_bank" value="${escapeAttr(state.ownerBankName)}" /></div><div class="field"><label>Owner Account Number</label><input id="inp_owner_acct" value="${escapeAttr(state.ownerAccountNumber)}" /></div><div class="field"><label>Owner Account Name</label><input id="inp_owner_acct_name" value="${escapeAttr(state.ownerAccountName)}" /></div><div class="field"><label>Builder Bank</label><input id="inp_bank" value="${escapeAttr(state.builderBank)}" /></div><div class="field"><label>Builder Account Number</label><input id="inp_acct" value="${escapeAttr(state.builderAccount)}" /></div>`;
-      if (mainId === "a_supa_sync") return `<div class="field"><label>Supabase URL</label><input id="inp_supa_url" value="${escapeAttr(state.supabaseUrl)}" /></div><div class="field"><label>Anon Key (Public Read Only — Never service_role)</label><input id="inp_supa_key" value="${escapeAttr(state.supabaseKey)}" /></div><div class="choice-row"><button type="button" class="btn primary" data-action="test_supa">Test 4 SQL Tables</button><button type="button" class="btn gold" data-action="pull_supa">Pull & Flush Queue (${(state.pendingEdgeQueue || []).length})</button></div><div class="choice-row"><button type="button" class="btn" data-action="copy_rls_sql">Show SQL Info</button><button type="button" class="btn" data-action="open_policy">Policy & TTL SQL</button></div>` + (showSqlTables ? `<div class="sql-list"><div class="sql-item">Table: ${escapeHtml(UNIFIED_TABLE)} • status='live' • Advert TTL: 366 days\nDELETE FROM ${escapeHtml(UNIFIED_TABLE)} WHERE record_type = 'advert' AND expires_at IS NOT NULL AND expires_at <= NOW();</div></div>` : "");
+      if (mainId === "a_supa_sync") return `<div class="field"><label>Supabase URL</label><input id="inp_supa_url" value="${escapeAttr(state.supabaseUrl)}" /></div><div class="field"><label>Publishable / Anon Key (Read Only — Never service_role)</label><input id="inp_supa_key" value="${escapeAttr(state.supabaseKey)}" /></div><div class="choice-row"><button type="button" class="btn primary" data-action="test_supa">Test 4 SQL Tables</button><button type="button" class="btn gold" data-action="pull_supa">Pull & Flush Queue (${(state.pendingEdgeQueue || []).length})</button></div><div class="choice-row"><button type="button" class="btn" data-action="copy_rls_sql">Show SQL Info</button><button type="button" class="btn" data-action="open_policy">Policy & TTL SQL</button></div>` + (showSqlTables ? `<div class="sql-list"><div class="sql-item">Table: ${escapeHtml(UNIFIED_TABLE)} • status='live' • Advert TTL: 366 days\nDELETE FROM ${escapeHtml(UNIFIED_TABLE)} WHERE record_type = 'advert' AND expires_at IS NOT NULL AND expires_at <= NOW();</div></div>` : "");
       if (mainId === "a_builder_reg") return `<div class="field"><label>Target Builder ID (for Approve ID or Message)</label><input id="inp_msg_target" value="${escapeAttr(state.popupDraft.targetBuilderId || state.builderId)}" /></div><div class="field"><label>Popup Title</label><input id="inp_popup_title" value="${escapeAttr(state.popupDraft.title)}" /></div><div class="field"><label>Message</label><textarea id="inp_msg_text">${escapeHtml(state.popupDraft.message)}</textarea></div><div class="field"><label>CTA Text</label><input id="inp_popup_cta_text" value="${escapeAttr(state.popupDraft.ctaText)}" /></div><div class="field"><label>CTA URL</label><input id="inp_popup_cta_url" value="${escapeAttr(state.popupDraft.ctaUrl || state.storeLiveUrl)}" /></div><div class="result-box info">Approved IDs: <b>${Object.keys(state.builderApprovals || {}).filter(k => state.builderApprovals[k]?.approved).length}</b></div>`;
       if (mainId === "a_ads_ctrl") return `<div class="choice-row"><div class="field"><label>Annual Advert Fee (₦)</label><input id="inp_annual_fee" type="number" value="${escapeAttr(state.advertAnnualFee)}" /></div><div class="field"><label>One-Time Publish Fee (₦)</label><input id="inp_publish_fee" type="number" value="${escapeAttr(state.publishOneTimeFee)}" /></div></div><div class="choice-row"><button type="button" class="btn ${state.advertPaymentRequired ? "danger" : "success"}" data-action="toggle_adv_pay">Advert Pay: ${state.advertPaymentRequired ? "ON" : "OFF"}</button><button type="button" class="btn ${state.publishPaymentRequired ? "danger" : "success"}" data-action="toggle_pub_pay">Publish Pay: ${state.publishPaymentRequired ? "ON" : "OFF"}</button></div><button type="button" class="btn primary" style="width:100%;" data-action="publish_bank_dva">Publish Bank/DVA to All Builders</button>`;
       if (mainId === "a_reports") return `<div class="field"><label>App ID</label><input id="inp_rep_app" value="${escapeAttr(state.apps[0]?.id || "")}" /></div><div class="field"><label>Reason</label><input id="inp_rep_reason" /></div>${(state.reports || []).map(r => `<div class="store-app-item"><b>${escapeHtml(r.id)}</b> • ${escapeHtml(r.appId)} • ${escapeHtml(r.status)}</div>`).join("")}`;
@@ -1281,7 +1308,7 @@
       if (mainId === "b_profile_card") { if (subLabel === "View Stats") { setResult("info", `Apps: ${state.apps.length} • Adverts: ${state.builderAds.length} • Queue: ${(state.pendingEdgeQueue || []).length}`); return; } if (subLabel === "Export Summary") { const blob = new Blob([JSON.stringify({ builderId: state.builderId, studio: state.builderStudioName, apps: state.apps.length, ads: state.builderAds.length, idApproved: isBuilderIdApproved(state.builderId) }, null, 2)], { type: "application/json" }), url = URL.createObjectURL(blob), a = document.createElement("a"); a.href = url; a.download = `${state.builderId}-summary.json`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); setResult("info", "Summary exported."); return; } syncGatewaySettingsFromDom(); const r = isCurrentUserOwner() ? await syncPayoutConfigToSupabase() : await syncBuilderProfileToSupabase(); saveState(); setResult("info", `Saved • Sync: ${r.reason}.`); return; }
       if (mainId === "b_idcard") { if (subLabel === "Download HTML") downloadBuilderIdCard(); else if (subLabel === "Print ID") printIdCardOnly(); setResult("info", `ID Card (${subLabel}) ready.`); return; }
       if (mainId === "a_store_link" && isCurrentUserOwner()) { if (isSyncingStore) return; isSyncingStore = true; syncStoreConnectionFromDom(); if (state.sharedDomain) applySingleDomainToBothApps(state.sharedDomain); await fetchGitHubLatestRelease(true); if (subLabel === "Sync Published Apps") await Promise.all(state.apps.map(a => syncRecordToUnifiedSupabase({ recordId: a.id, recordType: "app", title: a.name, payload: a, paymentVerified: true }))); isSyncingStore = false; saveState(); setResult("info", "Store link and GitHub Releases synced."); return; }
-      if (mainId === "a_supa_sync" && isCurrentUserOwner()) { const nextUrl = v("inp_supa_url") || state.supabaseUrl; state.supabaseUrl = nextUrl; state.supabaseKey = v("inp_supa_key") || state.supabaseKey; if (!state.paymentVerifyEndpoint) state.paymentVerifyEndpoint = deriveEdgeUrl(nextUrl, "sky-verify"); if (!state.authEndpoint) state.authEndpoint = deriveEdgeUrl(nextUrl, "sky-owner-lock"); showSqlTables = true; saveState(); if (subLabel === "Force Pull") { const p = await window.pullUnifiedFeedFromSupabase(); setResult("info", `Force Pull: ${p.summary}`); return; } if (subLabel === "Test 4 SQL Tables") { await window.testSupabaseUnifiedTable(); return; } setResult("info", "Supabase keys & Edge endpoints saved."); return; }
+      if (mainId === "a_supa_sync" && isCurrentUserOwner()) { const nextUrl = v("inp_supa_url") || state.supabaseUrl; state.supabaseUrl = nextUrl; state.supabaseKey = v("inp_supa_key") || state.supabaseKey; window.SKY_SUPABASE_CONFIG = { ...(window.SKY_SUPABASE_CONFIG || {}), url: nextUrl, publishableKey: state.supabaseKey, table: UNIFIED_TABLE }; if (!state.paymentVerifyEndpoint) state.paymentVerifyEndpoint = deriveEdgeUrl(nextUrl, "sky-verify"); if (!state.authEndpoint) state.authEndpoint = deriveEdgeUrl(nextUrl, "sky-owner-lock"); showSqlTables = true; saveState(); if (subLabel === "Force Pull") { const p = await window.pullUnifiedFeedFromSupabase(); setResult("info", `Force Pull: ${p.summary}`); return; } if (subLabel === "Test 4 SQL Tables") { await window.testSupabaseUnifiedTable(); return; } setResult("info", "Supabase keys & Edge endpoints saved."); return; }
       if (mainId === "a_apps_ctrl" && isCurrentUserOwner()) { const chosenId = v("inp_admin_app_select") || state.selectedAdminAppId || state.apps[0]?.id; if (!chosenId) { setResult("warn", "No app available to manage."); return; } state.selectedAdminAppId = chosenId; if (subLabel === "Suspend/Resume") { toggleSuspendApp(chosenId); return; } if (subLabel === "Delete App") { await deletePublishedApp(chosenId); return; } const p = await window.pullUnifiedFeedFromSupabase(); renderModalBody(); setResult("info", `Total apps: ${state.apps.length} • Cloud: ${p.summary}`); return; }
       if (mainId === "a_builder_reg" && isCurrentUserOwner()) { syncPopupDraftFromDom(); const targetId = (state.popupDraft.targetBuilderId || state.builderId).trim(); if (subLabel === "List Builders") { const p = await window.pullUnifiedFeedFromSupabase(); setResult("info", `Registered builders: ${state.builders.length} • Cloud: ${p.summary}`); return; } if (subLabel === "Approve ID") { approveBuilderIdFlag(targetId, "Approved by ACCD Owner"); await syncPayoutConfigToSupabase(); refreshUiAfterPayment(); setResult("info", `Approved Flag set for Builder ID: ${targetId}.`); return; } const pop = { id: "POP-" + Date.now().toString().slice(-5), title: state.popupDraft.title || "SKY Notice", message: state.popupDraft.message || "Update live", ctaText: state.popupDraft.ctaText || "Download Now", ctaUrl: state.popupDraft.ctaUrl || state.storeLiveUrl || "", at: new Date().toLocaleString() }; state.popups.unshift(pop); state.messages.unshift({ id: "MSG-" + Date.now().toString().slice(-5), targetBuilderId: targetId || "ALL", from: "ACCD OWNER", text: pop.message, read: false, at: new Date().toLocaleString() }); await syncRecordToUnifiedSupabase({ recordId: pop.id, recordType: "popup", title: pop.title, payload: pop, paymentVerified: true }); saveState(); renderMainGrid(); setResult("info", "Popup sent."); return; }
       if (mainId === "a_ads_ctrl" && isCurrentUserOwner()) { state.advertAnnualFee = Number(v("inp_annual_fee") || state.advertAnnualFee); state.publishOneTimeFee = Number(v("inp_publish_fee") || state.publishOneTimeFee); if (subLabel === "Toggle Advert/Publish ON-OFF") { await toggleAdvertPayment(); return; } if (subLabel === "Post Owner Advert (Free Always)") { await postOwnerFreeAdvert(); return; } await syncPayoutConfigToSupabase(); refreshUiAfterPayment(); setResult("info", "Advert and One-Time Publish fees saved."); return; }
@@ -1409,6 +1436,7 @@
     flushEdgeQueue();
     broadcastGlobalFeedToStore();
     fetchGitHubLatestRelease(false);
+    pullUnifiedFeedFromSupabase().catch(() => {});
   </script>
 
   <script id="sky-v42-unified-button-policy">
@@ -1470,14 +1498,12 @@
         if (busyFlags.installPwa) return;
         busyFlags.installPwa = true;
         try {
-          if (window.deferredPwaPrompt && typeof window.deferredPwaPrompt.prompt === "function") {
-            await window.deferredPwaPrompt.prompt();
-            window.deferredPwaPrompt = null;
-          } else {
-            const target = (typeof SKY_GITHUB_CONFIG === "object" && SKY_GITHUB_CONFIG && SKY_GITHUB_CONFIG.iosPwaUrl)
-              ? SKY_GITHUB_CONFIG.iosPwaUrl
-              : (window.location.href || "./");
-            window.open(target, "_blank", "noopener,noreferrer");
+          if (deferredPwaPrompt) {
+            deferredPwaPrompt.prompt();
+            await deferredPwaPrompt.userChoice;
+            deferredPwaPrompt = null;
+          } else if (typeof SKY_GITHUB_CONFIG !== "undefined" && SKY_GITHUB_CONFIG.iosPwaUrl) {
+            window.open(SKY_GITHUB_CONFIG.iosPwaUrl, "_blank", "noopener,noreferrer");
           }
         } finally {
           busyFlags.installPwa = false;
@@ -1489,7 +1515,7 @@
           if (typeof fetchGitHubLatestRelease === "function") {
             const rel = await fetchGitHubLatestRelease(true);
             if (typeof setResult === "function") {
-              setResult("info", "Release check: " + (rel && rel.version ? rel.version : "Latest") + " (" + ((rel && rel.assets && rel.assets.length) || 0) + " APK).");
+              setResult("info", "Release checked: " + (rel?.version || "Latest") + " (" + String(rel?.source || "OK").toUpperCase() + ").");
             }
           }
         } finally {
@@ -1499,30 +1525,8 @@
     }, true);
 
     syncRoleVisibility();
-  })();
-  </script>
-
-  <script id="sky-v42-owner-acbdset">
-  (function () {
-    if (window.__skyV42OwnerAcbdset) return;
-    window.__skyV42OwnerAcbdset = true;
-
-    const OWNER_LOGIN = "acbdset";
-    const REPO_NAME = "SKY-APP-STORE-BUILDER-POTTER-";
-    let changed = false;
-
-    if (typeof SKY_ENV_CONFIG === "object" && SKY_ENV_CONFIG) {
-      if (SKY_ENV_CONFIG.ghOwner !== OWNER_LOGIN) { SKY_ENV_CONFIG.ghOwner = OWNER_LOGIN; changed = true; }
-      if (SKY_ENV_CONFIG.ghRepo !== REPO_NAME) { SKY_ENV_CONFIG.ghRepo = REPO_NAME; changed = true; }
-    }
-    if (typeof SKY_GITHUB_CONFIG === "object" && SKY_GITHUB_CONFIG) {
-      if (SKY_GITHUB_CONFIG.owner !== OWNER_LOGIN) { SKY_GITHUB_CONFIG.owner = OWNER_LOGIN; changed = true; }
-      if (SKY_GITHUB_CONFIG.repo !== REPO_NAME) { SKY_GITHUB_CONFIG.repo = REPO_NAME; changed = true; }
-    }
-    if (typeof state === "object" && state) {
-      if (!state.ghOwner || state.ghOwner === "fcwap-dev") { state.ghOwner = OWNER_LOGIN; changed = true; }
-      if (!state.ghRepo || state.ghRepo === "sky-app-store-2x-live") { state.ghRepo = REPO_NAME; changed = true; }
-      if (changed && typeof saveState === "function") saveState();
+    if (typeof window.syncRegistrationButtonState === "function") {
+      window.syncRegistrationButtonState();
     }
   })();
   </script>
