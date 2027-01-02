@@ -1531,48 +1531,176 @@
   })();
   </script>
 <script>
-async function applyOwnerApprovalFromServer() {
-  const endpoint = "https://cdzskrxtbzniuwrjhfcs.supabase.co/functions/v1/clever-handler";
-  const builderId = "BLD-10001";
-  const email = "skyappstore01@gmail.com";
+(function () {
+  const ENDPOINT = "https://cdzskrxtbzniuwrjhfcs.supabase.co/functions/v1/clever-handler";
+  const BUILDER_ID = "BLD-10001";
+  const EMAIL = "skyappstore01@gmail.com";
+  const REPO_OWNER = "acbdset";
+  const REPO_NAME = "SKY-APP-STORE-BUILDER-POTTER-";
 
-  try {
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "owner_auth", builder_id: builderId, email })
-    });
-    const data = await res.json();
+  let cachedReleaseAssets = [];
+  let cachedReleaseTag = "Latest";
 
-    if (data && data.ok && data.id_approved) {
-      localStorage.setItem("sky_owner_approved_" + builderId, "true");
-      localStorage.setItem("sky_owner_label_" + builderId, data.verified_label || "VERIFIED OWNER");
-
-      document.querySelectorAll("*").forEach((el) => {
-        if (el.children.length === 0) {
-          const txt = (el.textContent || "").trim();
-          if (txt === "UNVERIFIED") el.textContent = "VERIFIED OWNER";
-          if (txt === "NO" && el.closest("#b_profile_card, .b_profile_card, [data-card='b_profile_card']")) {
-            el.textContent = "YES";
-          }
-          if (txt.includes("PENDING APPROVAL")) {
-            el.textContent = txt.replace("PENDING APPROVAL", "APPROVED");
-          }
-          if (txt.includes("ID PENDING")) {
-            el.textContent = txt.replace("ID PENDING", "VERIFIED OWNER");
-          }
-        }
-      });
-    }
-  } catch (err) {
-    console.warn("Owner approval sync skipped:", err);
+  function getCanonicalStoreLink() {
+    const base = window.location.origin + window.location.pathname.replace(/\/?$/, "/");
+    return `${base}?builder=${encodeURIComponent(BUILDER_ID)}&studio=sky-app-store`;
   }
-}
 
-window.addEventListener("load", () => {
-  applyOwnerApprovalFromServer();
-});
+  function applyApprovalDom() {
+    const approved = localStorage.getItem("sky_owner_approved_" + BUILDER_ID) === "true";
+    const label = localStorage.getItem("sky_owner_label_" + BUILDER_ID) || "VERIFIED OWNER";
+    if (!approved) return;
+
+    document.querySelectorAll("*").forEach((el) => {
+      if (el.children.length === 0) {
+        const txt = (el.textContent || "").trim();
+        if (txt === "UNVERIFIED") el.textContent = label;
+        if (txt === "NO" && el.closest("#b_profile_card, .b_profile_card, [data-card='b_profile_card']")) {
+          el.textContent = "YES";
+        }
+        if (txt.includes("PENDING APPROVAL")) {
+          el.textContent = txt.replace("PENDING APPROVAL", "APPROVED");
+        }
+        if (txt.includes("ID PENDING")) {
+          el.textContent = txt.replace("ID PENDING", label);
+        }
+      }
+    });
+
+    document.querySelectorAll("input").forEach((inp) => {
+      if ((inp.value || "").includes("acbdset.github.io?builder=")) {
+        inp.value = getCanonicalStoreLink();
+      }
+    });
+  }
+
+  async function applyOwnerApprovalFromServer() {
+    try {
+      const res = await fetch(ENDPOINT, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "owner_auth", builder_id: BUILDER_ID, email: EMAIL })
+      });
+      const data = await res.json();
+      if (data && data.ok && data.id_approved) {
+        localStorage.setItem("sky_owner_approved_" + BUILDER_ID, "true");
+        localStorage.setItem("sky_owner_label_" + BUILDER_ID, data.verified_label || "VERIFIED OWNER");
+        applyApprovalDom();
+      }
+    } catch (err) {
+      console.warn("Owner approval sync skipped:", err);
+      applyApprovalDom();
+    }
+  }
+
+  async function fetchReleaseAssets() {
+    const apiUrl = `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/releases/latest`;
+    const res = await fetch(apiUrl, { headers: { Accept: "application/vnd.github+json" } });
+    if (!res.ok) throw new Error("Release fetch failed: " + res.status);
+    const rel = await res.json();
+    cachedReleaseTag = rel.tag_name || rel.name || "Latest";
+    cachedReleaseAssets = Array.isArray(rel.assets) ? rel.assets : [];
+    localStorage.setItem("sky_release_cache_" + BUILDER_ID, JSON.stringify({
+      tag: cachedReleaseTag,
+      assets: cachedReleaseAssets,
+      ts: Date.now()
+    }));
+    return { tag: cachedReleaseTag, assets: cachedReleaseAssets };
+  }
+
+  function triggerDirectDownload(asset) {
+    const a = document.createElement("a");
+    a.href = asset.browser_download_url;
+    a.download = asset.name || "sky-app-store-release";
+    a.rel = "noopener";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  function wireDownloaderButtons() {
+    const buttons = Array.from(document.querySelectorAll("button, a"));
+
+    buttons.forEach((btn) => {
+      if (btn.dataset.skyWired === "1") return;
+      const text = (btn.textContent || "").trim();
+
+      if (text === "Open GitHub Releases Page") {
+        btn.dataset.skyWired = "1";
+        btn.textContent = "Download App Package (Direct)";
+        btn.addEventListener("click", async (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          btn.disabled = true;
+          const oldText = btn.textContent;
+          btn.textContent = "Preparing Download...";
+          try {
+            const { assets } = cachedReleaseAssets.length
+              ? { assets: cachedReleaseAssets }
+              : await fetchReleaseAssets();
+            const preferred = assets.find((x) => /\.(apk|aab|zip|exe|msi|dmg)$/i.test(x.name)) || assets[0];
+            if (preferred) {
+              triggerDirectDownload(preferred);
+              btn.textContent = `Downloading ${preferred.name}`;
+            } else {
+              btn.textContent = "No Binary Asset Yet";
+            }
+          } catch (_) {
+            const cached = JSON.parse(localStorage.getItem("sky_release_cache_" + BUILDER_ID) || "null");
+            if (cached && cached.assets && cached.assets[0]) {
+              triggerDirectDownload(cached.assets[0]);
+              btn.textContent = "Cached Download Started";
+            } else {
+              btn.textContent = "Offline — Retry Later";
+            }
+          } finally {
+            setTimeout(() => {
+              btn.disabled = false;
+              btn.textContent = oldText;
+            }, 2500);
+          }
+        }, true);
+      }
+
+      if (text === "Check Latest GitHub Release") {
+        btn.dataset.skyWired = "1";
+        btn.textContent = "Verify & Sync Download Engine";
+        btn.addEventListener("click", async (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          btn.disabled = true;
+          const oldText = btn.textContent;
+          btn.textContent = "Checking Engine...";
+          try {
+            const info = await fetchReleaseAssets();
+            btn.textContent = `Engine Ready (${info.tag} · ${info.assets.length} files)`;
+          } catch (_) {
+            btn.textContent = "Engine Cache Active";
+          } finally {
+            setTimeout(() => {
+              btn.disabled = false;
+              btn.textContent = oldText;
+            }, 2500);
+          }
+        }, true);
+      }
+    });
+  }
+
+  window.addEventListener("load", () => {
+    applyOwnerApprovalFromServer();
+    wireDownloaderButtons();
+  });
+
+  document.addEventListener("click", () => {
+    setTimeout(() => {
+      applyApprovalDom();
+      wireDownloaderButtons();
+    }, 200);
+  });
+})();
 </script>
+
 
 </body>
 </html>
