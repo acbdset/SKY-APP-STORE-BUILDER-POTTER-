@@ -402,6 +402,13 @@
       builderAds: [], ownerAds: [], apps: [], messages: [], builders: [], reports: [], appeals: [], penalties: [], auditLogs: []
     };
 
+    function isUserTypingInWelcomeForm() {
+      const gate = document.getElementById("authGateView");
+      if (!gate || gate.style.display === "none") return false;
+      const active = document.activeElement;
+      return Boolean(active && gate.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName));
+    }
+
     function getAdvertTimestampMs(ad) { const raw = ad?.createdAt || ad?.at || ad?.updatedAt || ""; const ms = new Date(raw).getTime(); return Number.isFinite(ms) ? ms : 0; }
     function isAdvertExpired366(ad) { const ts = getAdvertTimestampMs(ad); if (!ts) return false; return (Date.now() - ts) >= ADVERT_TTL_MS; }
 
@@ -777,7 +784,11 @@
         }
         state.apps = state.apps.filter(a => !isRecordDeleted(a.id));
         state.builderAds = state.builderAds.filter(ad => !isRecordDeleted(ad.id) && !isAdvertExpired366(ad));
-        refreshUiAfterPayment();
+        if (!isUserTypingInWelcomeForm()) {
+          refreshUiAfterPayment();
+        } else {
+          broadcastGlobalFeedToStore();
+        }
         return { ok: true, summary: `+${appsAdded} apps, +${adsAdded} ads, +${popupsAdded} popups, +${profilesRestored} profiles, -${expiredCleaned} expired366` };
       } catch (err) { return { ok: false, summary: err?.message || "Network/CORS error" }; }
     }
@@ -1158,24 +1169,29 @@
     function applyAccessGateUI() {
       const unlocked = isBuilderUnlocked(), owner = isCurrentUserOwner();
       if (!owner && activeDash === "accd") activeDash = "builder";
-      document.getElementById("authGateView").style.display = unlocked ? "none" : "block";
-      document.getElementById("authTopbar").style.display = unlocked ? "grid" : "none";
-      document.getElementById("tabAccd").style.display = (unlocked && owner) ? "inline-flex" : "none";
-      document.getElementById("btnAudit").style.display = (unlocked && owner) ? "inline-flex" : "none";
-      document.getElementById("welcomeOrbitBanner").style.display = unlocked ? "flex" : "none";
-      document.getElementById("builderStudioHeader").style.display = (unlocked && activeDash === "builder") ? "flex" : "none";
-      document.getElementById("builderSignInBar").style.display = (unlocked && activeDash === "builder") ? "flex" : "none";
-      document.getElementById("accdOwnerOnlyBar").style.display = (unlocked && owner && activeDash === "accd") ? "flex" : "none";
-      document.getElementById("mainButtonsGrid").style.display = unlocked ? "grid" : "none";
-      const roleBadge = document.getElementById("roleBadge");
+      const g = (id) => document.getElementById(id);
+      if (g("authGateView")) g("authGateView").style.display = unlocked ? "none" : "block";
+      if (g("authTopbar")) g("authTopbar").style.display = unlocked ? "grid" : "none";
+      if (g("tabAccd")) g("tabAccd").style.display = (unlocked && owner) ? "inline-flex" : "none";
+      if (g("btnAudit")) g("btnAudit").style.display = (unlocked && owner) ? "inline-flex" : "none";
+      if (g("welcomeOrbitBanner")) g("welcomeOrbitBanner").style.display = unlocked ? "flex" : "none";
+      if (g("builderStudioHeader")) g("builderStudioHeader").style.display = (unlocked && activeDash === "builder") ? "flex" : "none";
+      if (g("builderSignInBar")) g("builderSignInBar").style.display = (unlocked && activeDash === "builder") ? "flex" : "none";
+      if (g("accdOwnerOnlyBar")) g("accdOwnerOnlyBar").style.display = (unlocked && owner && activeDash === "accd") ? "flex" : "none";
+      if (g("mainButtonsGrid")) g("mainButtonsGrid").style.display = unlocked ? "grid" : "none";
+      const roleBadge = g("roleBadge");
       if (roleBadge) { roleBadge.className = owner ? "badge on" : "badge off"; roleBadge.textContent = owner ? "APP C.E.O / SERVER LOCKED" : "BUILDER"; }
-      if (!unlocked) { document.getElementById("welcomeRegistrationSlot").innerHTML = buildBuilderRegistrationFormHtml(); window.syncRegistrationButtonState(); }
+      const slot = g("welcomeRegistrationSlot");
+      if (!unlocked && slot && (!slot.innerHTML.trim() || !isUserTypingInWelcomeForm())) {
+        slot.innerHTML = buildBuilderRegistrationFormHtml();
+        window.syncRegistrationButtonState();
+      }
       syncBridgeOriginAndUI();
     }
     window.applyAccessGateUI = applyAccessGateUI;
 
     function updateSessionUI() { const el = document.getElementById("builderSessionStatus"), idFlag = isBuilderIdApproved(state.builderId) ? "ID APPROVED" : "ID PENDING", qLen = (state.pendingEdgeQueue || []).length; if (el) el.textContent = `Signed In: ${state.builderStudioName} (${state.builderId}) • ${idFlag}${qLen ? ` • Queue: ${qLen}` : ""}`; }
-    function updateBuilderHeaderUI() { ensureBuilderIdentity(); document.getElementById("builderStudioNameDisplay").textContent = `STUDIO: ${state.builderStudioName}`; document.getElementById("builderNameDisplay").textContent = `Builder: ${state.builderName} • ID: ${state.builderId}`; }
+    function updateBuilderHeaderUI() { ensureBuilderIdentity(); const s = document.getElementById("builderStudioNameDisplay"), n = document.getElementById("builderNameDisplay"); if (s) s.textContent = `STUDIO: ${state.builderStudioName}`; if (n) n.textContent = `Builder: ${state.builderName} • ID: ${state.builderId}`; }
     function syncAllBuilderDashboardsUI() { updateBuilderHeaderUI(); updateSessionUI(); renderMainGrid(); window.applyAccessGateUI(); }
 
     function updateAdvertPayUI() {
@@ -1189,9 +1205,9 @@
     async function togglePublishPayment() { if (!isCurrentUserOwner()) return; state.publishPaymentRequired = !state.publishPaymentRequired; const r = await syncPayoutConfigToSupabase(); refreshUiAfterPayment(); setResult("info", `One-Time Publish Payment ${state.publishPaymentRequired ? "ON (Payment Required)" : "OFF (Free Access)"} • Sync: ${r.reason}.`); }
     async function postOwnerFreeAdvert() { if (!isCurrentUserOwner()) return; const id = "OWN-AD-" + Date.now().toString().slice(-5), nowIso = new Date().toISOString(); state.ownerAds.push({ id, by: "OWNER", freeAlways: true, createdAt: nowIso, at: new Date().toLocaleString() }); const r = await syncRecordToUnifiedSupabase({ recordId: id, recordType: "advert", title: "Owner Free Advert", payload: { freeAlways: true, createdAt: nowIso }, paymentVerified: true }); saveState(); setResult("info", `Owner Advert ${id} posted (366d TTL) • Sync: ${r.reason}.`); }
 
-    function switchDash(dash) { if (!isBuilderUnlocked() || (dash === "accd" && !isCurrentUserOwner())) return; activeDash = dash; document.getElementById("tabBuilder").classList.toggle("active", dash === "builder"); document.getElementById("tabAccd").classList.toggle("active", dash === "accd"); const list = dash === "builder" ? BUILDER_BUTTONS : ACCD_BUTTONS; activeBtnId = list[0].id; activeSub = list[0].subs[0]; customModalMode = null; resultMessage = ""; syncAllBuilderDashboardsUI(); updateAdvertPayUI(); }
+    function switchDash(dash) { if (!isBuilderUnlocked() || (dash === "accd" && !isCurrentUserOwner())) return; activeDash = dash; document.getElementById("tabBuilder")?.classList.toggle("active", dash === "builder"); document.getElementById("tabAccd")?.classList.toggle("active", dash === "accd"); const list = dash === "builder" ? BUILDER_BUTTONS : ACCD_BUTTONS; activeBtnId = list[0].id; activeSub = list[0].subs[0]; customModalMode = null; resultMessage = ""; syncAllBuilderDashboardsUI(); updateAdvertPayUI(); }
 
-    function openButtonModal(id) { if (!isBuilderUnlocked()) return; pruneExpiredAdverts366(); const list = activeDash === "builder" ? BUILDER_BUTTONS : ACCD_BUTTONS, current = list.find(b => b.id === id) || list[0]; activeBtnId = current.id; activeSub = current.subs[0]; customModalMode = null; pubDropdownOpen = false; showAdvertHistory = false; showStorePreviewList = false; resultMessage = ""; showSqlTables = false; storeVisibleCount = 3; if (current.id === "b_messages") markAllMessagesRead(state.builderId); renderMainGrid(); renderModalBody(); document.getElementById("buttonModal").classList.add("open"); if (current.id === "b_invitelink" || current.id === "a_store_link") fetchGitHubLatestRelease(false).then(() => { if (document.getElementById("buttonModal").classList.contains("open")) renderModalBody(); }); }
+    function openButtonModal(id) { if (!isBuilderUnlocked()) return; pruneExpiredAdverts366(); const list = activeDash === "builder" ? BUILDER_BUTTONS : ACCD_BUTTONS, current = list.find(b => b.id === id) || list[0]; activeBtnId = current.id; activeSub = current.subs[0]; customModalMode = null; pubDropdownOpen = false; showAdvertHistory = false; showStorePreviewList = false; resultMessage = ""; showSqlTables = false; storeVisibleCount = 3; if (current.id === "b_messages") markAllMessagesRead(state.builderId); renderMainGrid(); renderModalBody(); document.getElementById("buttonModal")?.classList.add("open"); if (current.id === "b_invitelink" || current.id === "a_store_link") fetchGitHubLatestRelease(false).then(() => { if (document.getElementById("buttonModal")?.classList.contains("open")) renderModalBody(); }); }
 
     async function runFull18ButtonAudit() {
       const all = [...BUILDER_BUTTONS.map(b => ({ group: "BUILDER", ...b })), ...ACCD_BUTTONS.map(b => ({ group: "ACCD", ...b }))];
@@ -1199,7 +1215,7 @@
       const rows = all.map(b => { const hasMainHandler = HANDLED_MAIN_IDS.has(b.id), expectedSubs = SUB_PILL_HANDLERS[b.id] || new Set(), subChecks = b.subs.map(s => { totalSubs++; const ok = expectedSubs.has(s); if (ok) passedSubs++; return `${s}:${ok ? "OK" : "MISS"}`; }); const ok = hasMainHandler && b.subs.length === 3 && b.subs.every(s => expectedSubs.has(s)); return { group: b.group, id: b.id, subsSummary: subChecks.join(", "), ok }; });
       const passedMain = rows.filter(r => r.ok).length, recentLogs = (state.auditLogs || []).slice(0, 8).map(l => `<tr><td>${escapeHtml(l.id)}</td><td>${escapeHtml(l.role)}</td><td>${escapeHtml(l.action)}</td><td>${escapeHtml(l.detail)}</td></tr>`).join("");
       const tableHtml = `<table class="audit-table"><thead><tr><th>Group</th><th>ID</th><th>Sub-Pills Audit</th><th>Status</th></tr></thead><tbody>${rows.map(r => `<tr><td>${r.group}</td><td><code>${escapeHtml(r.id)}</code></td><td>${escapeHtml(r.subsSummary)}</td><td><b>${r.ok ? "PASS" : "FAIL"}</b></td></tr>`).join("")}</tbody></table><h4 style="margin-top:14px;">Recent Audit Logs</h4><table class="audit-table"><thead><tr><th>ID</th><th>Role</th><th>Action</th><th>Detail</th></tr></thead><tbody>${recentLogs || "<tr><td colspan='4'>No logs</td></tr>"}</tbody></table>`;
-      customModalMode = null; document.getElementById("modalMeta").textContent = "ACCD • PRODUCTION READINESS AUDIT"; document.getElementById("modalTitle").textContent = `Audit Result: ${passedMain}/${rows.length} Main • ${passedSubs}/${totalSubs} Sub-Pills`; document.getElementById("modalBody").innerHTML = `<div class="result-box info">Unified Button Policy: <b>ACTIVE</b> • Buttons: <b>${passedMain}/${rows.length}</b> Main, <b>${passedSubs}/${totalSubs}</b> Sub-Pills • Advert TTL: <b>366d</b></div>${tableHtml}`; document.getElementById("buttonModal").classList.add("open");
+      customModalMode = null; document.getElementById("modalMeta").textContent = "ACCD • PRODUCTION READINESS AUDIT"; document.getElementById("modalTitle").textContent = `Audit Result: ${passedMain}/${rows.length} Main • ${passedSubs}/${totalSubs} Sub-Pills`; document.getElementById("modalBody").innerHTML = `<div class="result-box info">Unified Button Policy: <b>ACTIVE</b> • Buttons: <b>${passedMain}/${rows.length}</b> Main, <b>${passedSubs}/${totalSubs}</b> Sub-Pills • Advert TTL: <b>366d</b></div>${tableHtml}`; document.getElementById("buttonModal")?.classList.add("open");
     }
 
     function syncPublishDraftFromDom() {
@@ -1321,15 +1337,16 @@
       setResult("warn", `Unhandled action: ${mainId} / ${subLabel}`);
     }
 
-    function renderMainGrid() { if (!isBuilderUnlocked()) { document.getElementById("mainButtonsGrid").innerHTML = ""; return; } const list = (activeDash === "accd" && isCurrentUserOwner()) ? ACCD_BUTTONS : BUILDER_BUTTONS, unread = getUnreadCount(state.builderId); document.getElementById("mainButtonsGrid").innerHTML = list.map(b => `<button class="btn dash-btn ${b.id === activeBtnId ? "primary active" : ""}" data-open-modal="${escapeAttr(b.id)}"><span>${escapeHtml(b.label)}</span>${(b.id === "b_messages" && unread > 0) ? `<span class="unread-pill">${unread} NEW</span>` : ""}</button>`).join(""); }
+    function renderMainGrid() { const grid = document.getElementById("mainButtonsGrid"); if (!grid) return; if (!isBuilderUnlocked()) { grid.innerHTML = ""; return; } const list = (activeDash === "accd" && isCurrentUserOwner()) ? ACCD_BUTTONS : BUILDER_BUTTONS, unread = getUnreadCount(state.builderId); grid.innerHTML = list.map(b => `<button class="btn dash-btn ${b.id === activeBtnId ? "primary active" : ""}" data-open-modal="${escapeAttr(b.id)}"><span>${escapeHtml(b.label)}</span>${(b.id === "b_messages" && unread > 0) ? `<span class="unread-pill">${unread} NEW</span>` : ""}</button>`).join(""); }
 
     function renderModalBody() {
+      const modalBody = document.getElementById("modalBody"); if (!modalBody) return;
       let body = "";
       if (customModalMode === "signin") body = `<div class="form-card"><h4>Builder Sign In (Cross-Device)</h4><div class="field"><label>Email or Builder ID</label><input id="si_id" /></div><div class="field"><label>Password</label><input id="si_pwd" type="password" /></div><button type="button" class="btn success trigger-btn" data-action="submit_signin">Sign In</button></div>`;
-      else if (customModalMode === "reset_pwd") { const st = checkPasswordStrength(resetPasswordDraft); body = `<div class="form-card"><h4>Reset Password (Email OTP Required)</h4><div class="field"><label>Registered Email Address *</label><input id="rp_email" type="email" value="${escapeAttr(resetEmailDraft)}" /></div><button type="button" class="btn primary trigger-btn" data-action="send_reset_otp">Send Verification OTP to Email</button>${resetOtpSent ? `<div class="form-card" style="margin-top:12px;background:#fff;"><div class="field"><label>Enter 6-Digit OTP *</label><input id="rp_otp" placeholder="6-digit OTP" /></div><button type="button" class="btn gold trigger-btn" data-action="verify_reset_otp">Verify OTP on Server</button></div>` : ""}${resetVerified ? `<div class="form-card" style="margin-top:12px;background:#fff;"><div class="field"><label>Country *</label><input id="rp_country" value="${escapeAttr(state.builderCountry)}" /></div><div class="field"><label>New Password *</label><div class="pwd-wrap"><input id="rp_new_pwd" type="${showResetPassword ? "text" : "password"}" value="${escapeAttr(resetPasswordDraft)}" /><button type="button" class="btn" data-action="toggle_reset_pwd">${showResetPassword ? "Hide" : "Show"}</button></div><div class="pwd-rules">Rules: 6+ chars • <b>1–2 UPPERCASE</b> • <b>1–2 lowercase</b> • 1 number • 1 symbol (<code>/ @ - $</code>)</div><div class="pwd-meter"><div class="pwd-meter-fill" style="width:${st.score}%;background:${st.color};"></div></div></div><button type="button" class="btn success trigger-btn" data-action="save_reset_pwd">Save New Password</button></div>` : ""}</div>`; }
+      else if (customModalMode === "reset_pwd") { const st = checkPasswordStrength(resetPasswordDraft); body = `<div class="form-card"><h4>Reset Password (Email OTP Required)</h4><div class="field"><label>Registered Email Address *</label><input id="rp_email" type="email" value="${escapeAttr(resetEmailDraft)}" /></div><button type="button" class="btn primary trigger-btn" data-action="send_reset_otp">Send Verification OTP to Email</button>${resetOtpSent ? `<div class="form-card" style="margin-top:12px;background:#fff;"><div class="field"><label>Enter 6-Digit OTP *</label><input id="rp_otp" placeholder="6-digit OTP" /></div><button type="button" class="btn gold trigger-btn" data-action="verify_reset_otp">Verify OTP on Server</button></div>` : ""}${resetVerified ? `<div class="form-card" style="margin-top:12px;background:#fff;"><div class="field"><label>Country *</label><input id="rp_country" value="${escapeAttr(state.builderCountry)}" /></div><div class="field"><label>New Password *</label><div class="pwd-wrap"><input id="rp_new_pwd" type="${showResetPassword ? "text" : "password"}" value="${escapeAttr(resetPasswordDraft)}" /><button type="button" class="btn" data-action="toggle_reset_pwd">${showResetPassword ? "Hide" : "Show"}</button></div><div class="pwd-rules">Rules: 6+ chars • <b>1–2 UPPERCASE</b> • <b>1–2 lowercase</b> • 1 number • 1 symbol (<code>/ @ - $</code>)</div><div class="pwd-meter"><div id="pwd_meter_fill" class="pwd-meter-fill" style="width:${st.score}%;background:${st.color};"></div></div></div><button type="button" class="btn success trigger-btn" data-action="save_reset_pwd">Save New Password</button></div>` : ""}</div>`; }
       else if (customModalMode === "policy") body = `<div class="form-card"><h4>General Public Policy, Media Quota & 366-Day TTL</h4><div class="policy-box"><b>1. Media Quota (Supabase Protection):</b> Logo max ${MEDIA_LIMITS_MB.logo} MB, Screenshot max ${MEDIA_LIMITS_MB.screenshot} MB, Audio max ${MEDIA_LIMITS_MB.audio} MB, Video/Advert max ${MEDIA_LIMITS_MB.video} MB. HTTPS URLs are required for global Supabase sync; data URLs remain local to this device.<br><br><b>2. 366-Day Advert Auto-Expiry:</b> Adverts older than 366 days are automatically removed locally and queued for Supabase deletion.<br><br><b>3. Privacy & Refund:</b> Passwords are never stored in browser storage; completed publish/advert activations are non-refundable once live.<br><br><b>4. Owner Lock Policy:</b> ACCD Owner lock is enforced by the server Edge Function (<code>sky-owner-lock</code>).</div></div>`;
       else { const list = (activeDash === "accd" && isCurrentUserOwner()) ? ACCD_BUTTONS : BUILDER_BUTTONS, current = list.find(b => b.id === activeBtnId) || list[0]; document.getElementById("modalMeta").textContent = `${activeDash.toUpperCase()} • ${current.id}`; document.getElementById("modalTitle").textContent = current.label; const pills = `<div class="sub-pill-row">${current.subs.map(s => `<button type="button" class="sub-pill ${s === activeSub ? "active" : ""}" data-sub-pill="${escapeAttr(s)}">${escapeHtml(s)}</button>`).join("")}</div>`; if (current.id === "b_publish") body = pills + buildPublishEngineHtml(); else if (current.id === "b_pay_advert") body = pills + buildAdvertEngineHtml(); else body = `${pills}<div class="form-card"><h4>${escapeHtml(activeSub)}</h4>${buildFieldsFor(current.id, activeSub)}${current.id === "b_published_apps" ? "" : `<button class="btn success trigger-btn" style="margin-top:10px;" data-main="${escapeAttr(current.id)}" data-sub="${escapeAttr(activeSub)}">Run ${escapeHtml(activeSub)}</button>`}</div>`; }
-      document.getElementById("modalBody").innerHTML = body + (resultMessage ? `<div class="result-box ${escapeAttr(resultTone)}">${resultMessage}</div>` : "");
+      modalBody.innerHTML = body + (resultMessage ? `<div class="result-box ${escapeAttr(resultTone)}">${resultMessage}</div>` : "");
     }
 
     function scheduleDebouncedSave() { if (storageSaveTimer) clearTimeout(storageSaveTimer); storageSaveTimer = setTimeout(() => { saveState(); }, 250); }
@@ -1338,32 +1355,50 @@
 
     document.getElementById("importJsonInput")?.addEventListener("change", (e) => { const file = e.target?.files?.[0]; if (!file) return; const reader = new FileReader(); reader.onload = () => { try { const parsed = JSON.parse(String(reader.result || "{}")), candidate = parsed.state && typeof parsed.state === "object" ? parsed.state : parsed; pendingBackupJson = sanitizeStateForStorage(candidate); setResult("info", `Backup valid (${(candidate.apps || []).length} apps). Click Restore Pending.`); } catch { setResult("warn", "Invalid JSON backup file."); } }; reader.readAsText(file); e.target.value = ""; });
     document.addEventListener("change", async (e) => {
-      if (e.target?.id === "reg_agree" || e.target?.id === "reg_studio" || e.target?.id === "reg_name" || e.target?.id === "reg_email" || e.target?.id === "reg_country" || e.target?.id === "reg_state" || e.target?.id === "reg_phone") { window.syncRegistrationButtonState(); }
-      if (e.target?.id === "ad_file_input") { const file = e.target.files?.[0]; if (!file) return; if (file.size > MEDIA_LIMITS_MB.advert * 1024 * 1024) { setResult("warn", `Advert file exceeds ${MEDIA_LIMITS_MB.advert} MB limit.`); return; } if (file.type.startsWith("image/")) { state.advertDraft.mediaUrl = await compressImageFileToDataUrl(file, 640, 0.72); state.advertDraft.mediaType = "banner"; } else { const reader = new FileReader(); reader.onload = () => { state.advertDraft.mediaUrl = String(reader.result || ""); state.advertDraft.mediaType = "video"; saveState(); renderModalBody(); setResult("info", "Local video loaded (device-only; add HTTPS URL for global Supabase sync)."); }; reader.readAsDataURL(file); return; } saveState(); renderModalBody(); setResult("info", "Local banner loaded (device-only; add HTTPS URL for global Supabase sync)."); }
-      if (e.target?.id === "pub_logo_file") { const file = e.target.files?.[0]; if (!file) return; if (file.size > MEDIA_LIMITS_MB.logo * 1024 * 1024) { setResult("warn", `Logo exceeds ${MEDIA_LIMITS_MB.logo} MB limit.`); return; } state.publishDraft.logoCode = await compressImageFileToDataUrl(file, 320, 0.76); state.publishDraft.logoSourceMode = "upload"; saveState(); renderModalBody(); setResult("info", `Logo loaded locally (${file.name}). Add HTTPS URL for global Supabase sync.`); }
-      if (e.target?.classList?.contains("pub_shot_file")) { const idx = Number(e.target.getAttribute("data-shot-idx")), file = e.target.files?.[0]; if (!file || Number.isNaN(idx)) return; if (file.size > MEDIA_LIMITS_MB.screenshot * 1024 * 1024) { setResult("warn", `Screenshot exceeds ${MEDIA_LIMITS_MB.screenshot} MB limit.`); return; } state.publishDraft.screenshots[idx] = await compressImageFileToDataUrl(file, 640, 0.72); state.publishDraft.screenshotModes[idx] = "upload"; saveState(); renderModalBody(); setResult("info", `Screenshot ${idx + 1} loaded locally.`); }
-      if (e.target?.id === "pub_bg_media_file") { const file = e.target.files?.[0]; if (!file) return; const isVid = file.type.startsWith("video/"), maxMb = isVid ? MEDIA_LIMITS_MB.video : MEDIA_LIMITS_MB.audio; if (file.size > maxMb * 1024 * 1024) { setResult("warn", `Background ${isVid ? "video" : "audio"} exceeds ${maxMb} MB limit.`); return; } const reader = new FileReader(); reader.onload = () => { state.publishDraft.bgMediaUrl = String(reader.result || ""); state.publishDraft.bgMediaType = isVid ? "video" : "audio"; saveState(); renderModalBody(); setResult("info", `Background ${state.publishDraft.bgMediaType} loaded locally (${file.name}).`); }; reader.readAsDataURL(file); }
-      if (e.target?.id === "pub_bg_media_type" || e.target?.id === "pub_bg_media_loop") { syncPublishDraftFromDom(); renderModalBody(); }
-      if (e.target?.id === "pub_code_file") { const file = e.target.files?.[0]; if (!file) return; const reader = new FileReader(); reader.onload = () => { state.publishDraft.appCode = String(reader.result || ""); saveState(); renderModalBody(); setResult("info", `Loaded code file: ${file.name} (ready to publish).`); }; reader.readAsText(file); }
-      if (e.target?.id === "inp_admin_app_select") { state.selectedAdminAppId = e.target.value; saveState(); }
+      try {
+        if (e.target?.id === "reg_agree" || e.target?.id === "reg_studio" || e.target?.id === "reg_name" || e.target?.id === "reg_email" || e.target?.id === "reg_country" || e.target?.id === "reg_state" || e.target?.id === "reg_phone") {
+          if (e.target?.id === "reg_name") state.builderName = e.target.value.trim();
+          if (e.target?.id === "reg_email") state.builderEmail = e.target.value.trim();
+          if (e.target?.id === "reg_country") state.builderCountry = e.target.value.trim();
+          if (e.target?.id === "reg_state") state.builderState = e.target.value.trim();
+          if (e.target?.id === "reg_phone") state.builderPhone = e.target.value.trim();
+          if (e.target?.id === "reg_agree") draftAgreed = Boolean(e.target.checked);
+          window.syncRegistrationButtonState();
+        }
+        if (e.target?.id === "ad_file_input") { const file = e.target.files?.[0]; if (!file) return; if (file.size > MEDIA_LIMITS_MB.advert * 1024 * 1024) { setResult("warn", `Advert file exceeds ${MEDIA_LIMITS_MB.advert} MB limit.`); return; } if (file.type.startsWith("image/")) { state.advertDraft.mediaUrl = await compressImageFileToDataUrl(file, 640, 0.72); state.advertDraft.mediaType = "banner"; } else { const reader = new FileReader(); reader.onload = () => { state.advertDraft.mediaUrl = String(reader.result || ""); state.advertDraft.mediaType = "video"; saveState(); renderModalBody(); setResult("info", "Local video loaded (device-only; add HTTPS URL for global Supabase sync)."); }; reader.readAsDataURL(file); return; } saveState(); renderModalBody(); setResult("info", "Local banner loaded (device-only; add HTTPS URL for global Supabase sync)."); }
+        if (e.target?.id === "pub_logo_file") { const file = e.target.files?.[0]; if (!file) return; if (file.size > MEDIA_LIMITS_MB.logo * 1024 * 1024) { setResult("warn", `Logo exceeds ${MEDIA_LIMITS_MB.logo} MB limit.`); return; } state.publishDraft.logoCode = await compressImageFileToDataUrl(file, 320, 0.76); state.publishDraft.logoSourceMode = "upload"; saveState(); renderModalBody(); setResult("info", `Logo loaded locally (${file.name}). Add HTTPS URL for global Supabase sync.`); }
+        if (e.target?.classList?.contains("pub_shot_file")) { const idx = Number(e.target.getAttribute("data-shot-idx")), file = e.target.files?.[0]; if (!file || Number.isNaN(idx)) return; if (file.size > MEDIA_LIMITS_MB.screenshot * 1024 * 1024) { setResult("warn", `Screenshot exceeds ${MEDIA_LIMITS_MB.screenshot} MB limit.`); return; } state.publishDraft.screenshots[idx] = await compressImageFileToDataUrl(file, 640, 0.72); state.publishDraft.screenshotModes[idx] = "upload"; saveState(); renderModalBody(); setResult("info", `Screenshot ${idx + 1} loaded locally.`); }
+        if (e.target?.id === "pub_bg_media_file") { const file = e.target.files?.[0]; if (!file) return; const isVid = file.type.startsWith("video/"), maxMb = isVid ? MEDIA_LIMITS_MB.video : MEDIA_LIMITS_MB.audio; if (file.size > maxMb * 1024 * 1024) { setResult("warn", `Background ${isVid ? "video" : "audio"} exceeds ${maxMb} MB limit.`); return; } const reader = new FileReader(); reader.onload = () => { state.publishDraft.bgMediaUrl = String(reader.result || ""); state.publishDraft.bgMediaType = isVid ? "video" : "audio"; saveState(); renderModalBody(); setResult("info", `Background ${state.publishDraft.bgMediaType} loaded locally (${file.name}).`); }; reader.readAsDataURL(file); }
+        if (e.target?.id === "pub_bg_media_type" || e.target?.id === "pub_bg_media_loop") { syncPublishDraftFromDom(); renderModalBody(); }
+        if (e.target?.id === "pub_code_file") { const file = e.target.files?.[0]; if (!file) return; const reader = new FileReader(); reader.onload = () => { state.publishDraft.appCode = String(reader.result || ""); saveState(); renderModalBody(); setResult("info", `Loaded code file: ${file.name} (ready to publish).`); }; reader.readAsText(file); }
+        if (e.target?.id === "inp_admin_app_select") { state.selectedAdminAppId = e.target.value; saveState(); }
+      } catch (err) { setResult("warn", `Change error: ${err?.message || "Unexpected error"}`); }
     });
 
     document.addEventListener("input", (e) => {
-      if (e.target?.id === "pub_bg_media_vol") { state.publishDraft.bgMediaVolume = Number(e.target.value); scheduleDebouncedSave(); return; }
-      if (document.getElementById("reg_password") || document.getElementById("reg_name") || document.getElementById("reg_email") || document.getElementById("reg_country") || document.getElementById("reg_state") || document.getElementById("reg_phone") || document.getElementById("reg_studio")) {
-        const pwdEl = document.getElementById("reg_password");
-        if (pwdEl) {
-          const st = checkPasswordStrength(pwdEl.value); draftPassword = st.value;
-          const lbl = document.getElementById("pwd_meter_label"), fill = document.getElementById("pwd_meter_fill");
-          if (lbl) { lbl.textContent = `Password Strength: ${st.label} (${st.score}%)`; lbl.style.color = st.color; }
-          if (fill) { fill.style.width = st.score + "%"; fill.style.background = st.color; }
+      try {
+        if (e.target?.id === "pub_bg_media_vol") { state.publishDraft.bgMediaVolume = Number(e.target.value); scheduleDebouncedSave(); return; }
+        if (document.getElementById("reg_password") || document.getElementById("reg_name") || document.getElementById("reg_email") || document.getElementById("reg_country") || document.getElementById("reg_state") || document.getElementById("reg_phone") || document.getElementById("reg_studio")) {
+          const g = (id) => document.getElementById(id);
+          if (g("reg_name")) state.builderName = g("reg_name").value;
+          if (g("reg_email")) state.builderEmail = g("reg_email").value;
+          if (g("reg_country")) state.builderCountry = g("reg_country").value;
+          if (g("reg_state")) state.builderState = g("reg_state").value;
+          if (g("reg_phone")) state.builderPhone = g("reg_phone").value;
+          const pwdEl = document.getElementById("reg_password");
+          if (pwdEl) {
+            const st = checkPasswordStrength(pwdEl.value); draftPassword = st.value;
+            const lbl = document.getElementById("pwd_meter_label"), fill = document.getElementById("pwd_meter_fill");
+            if (lbl) { lbl.textContent = `Password Strength: ${st.label} (${st.score}%)`; lbl.style.color = st.color; }
+            if (fill) { fill.style.width = st.score + "%"; fill.style.background = st.color; }
+          }
+          window.syncRegistrationButtonState();
         }
-        window.syncRegistrationButtonState();
-      }
-      if (document.getElementById("pub_app_code") || document.getElementById("pub_pay_ref") || document.getElementById("pub_bg_media_url")) { const d = state.publishDraft, g = (id) => document.getElementById(id); if (g("pub_app_name")) d.appName = g("pub_app_name").value.trim(); if (g("pub_logo_code")) d.logoCode = g("pub_logo_code").value.trim(); if (g("pub_desc")) d.description = g("pub_desc").value.trim(); if (g("pub_price_amt")) d.priceAmount = g("pub_price_amt").value.trim(); if (g("pub_live_url")) d.liveUrl = g("pub_live_url").value.trim(); if (g("pub_bg_media_url")) d.bgMediaUrl = g("pub_bg_media_url").value.trim(); if (g("pub_app_code")) d.appCode = g("pub_app_code").value; if (g("pub_pay_ref")) state.publishPayDraft.paymentRef = g("pub_pay_ref").value.trim(); refreshPublishButtonState(); scheduleDebouncedSave(); }
-      if (document.getElementById("ad_title")) { const ad = state.advertDraft, g = (id) => document.getElementById(id); if (g("ad_title")) ad.title = g("ad_title").value.trim(); if (g("ad_type")) ad.mediaType = g("ad_type").value; if (g("ad_url")) ad.mediaUrl = g("ad_url").value.trim(); if (g("ad_dur")) ad.durationSec = Number(g("ad_dur").value) || 0; if (g("ad_target")) ad.targetUrl = g("ad_target").value.trim(); if (g("ad_payment_ref")) ad.paymentRef = g("ad_payment_ref").value.trim(); refreshAdvertButtonState(); scheduleDebouncedSave(); }
-      if (document.getElementById("inp_store_url") || document.getElementById("inp_gh_owner") || document.getElementById("inp_shared_domain")) { const g = (id) => document.getElementById(id); if (g("inp_shared_domain")) state.sharedDomain = g("inp_shared_domain").value.trim(); if (g("inp_gh_owner")) state.ghOwner = g("inp_gh_owner").value.trim(); if (g("inp_gh_repo")) state.ghRepo = g("inp_gh_repo").value.trim(); if (g("inp_store_url")) state.storeLiveUrl = g("inp_store_url").value.trim(); if (g("inp_store_mirror")) state.storeMirrorUrl = g("inp_store_mirror").value.trim(); if (g("inp_store_code")) state.storeConnectionCode = g("inp_store_code").value.trim(); scheduleDebouncedSave(); }
-      if (document.getElementById("inp_popup_title")) { const g = (id) => document.getElementById(id); if (g("inp_popup_title")) state.popupDraft.title = g("inp_popup_title").value.trim(); if (g("inp_msg_target")) state.popupDraft.targetBuilderId = g("inp_msg_target").value.trim() || "ALL"; if (g("inp_msg_text")) state.popupDraft.message = g("inp_msg_text").value; if (g("inp_popup_cta_text")) state.popupDraft.ctaText = g("inp_popup_cta_text").value.trim(); if (g("inp_popup_cta_url")) state.popupDraft.ctaUrl = g("inp_popup_cta_url").value.trim(); scheduleDebouncedSave(); }
+        if (document.getElementById("pub_app_code") || document.getElementById("pub_pay_ref") || document.getElementById("pub_bg_media_url")) { const d = state.publishDraft, g = (id) => document.getElementById(id); if (g("pub_app_name")) d.appName = g("pub_app_name").value.trim(); if (g("pub_logo_code")) d.logoCode = g("pub_logo_code").value.trim(); if (g("pub_desc")) d.description = g("pub_desc").value.trim(); if (g("pub_price_amt")) d.priceAmount = g("pub_price_amt").value.trim(); if (g("pub_live_url")) d.liveUrl = g("pub_live_url").value.trim(); if (g("pub_bg_media_url")) d.bgMediaUrl = g("pub_bg_media_url").value.trim(); if (g("pub_app_code")) d.appCode = g("pub_app_code").value; if (g("pub_pay_ref")) state.publishPayDraft.paymentRef = g("pub_pay_ref").value.trim(); refreshPublishButtonState(); scheduleDebouncedSave(); }
+        if (document.getElementById("ad_title")) { const ad = state.advertDraft, g = (id) => document.getElementById(id); if (g("ad_title")) ad.title = g("ad_title").value.trim(); if (g("ad_type")) ad.mediaType = g("ad_type").value; if (g("ad_url")) ad.mediaUrl = g("ad_url").value.trim(); if (g("ad_dur")) ad.durationSec = Number(g("ad_dur").value) || 0; if (g("ad_target")) ad.targetUrl = g("ad_target").value.trim(); if (g("ad_payment_ref")) ad.paymentRef = g("ad_payment_ref").value.trim(); refreshAdvertButtonState(); scheduleDebouncedSave(); }
+        if (document.getElementById("inp_store_url") || document.getElementById("inp_gh_owner") || document.getElementById("inp_shared_domain")) { const g = (id) => document.getElementById(id); if (g("inp_shared_domain")) state.sharedDomain = g("inp_shared_domain").value.trim(); if (g("inp_gh_owner")) state.ghOwner = g("inp_gh_owner").value.trim(); if (g("inp_gh_repo")) state.ghRepo = g("inp_gh_repo").value.trim(); if (g("inp_store_url")) state.storeLiveUrl = g("inp_store_url").value.trim(); if (g("inp_store_mirror")) state.storeMirrorUrl = g("inp_store_mirror").value.trim(); if (g("inp_store_code")) state.storeConnectionCode = g("inp_store_code").value.trim(); scheduleDebouncedSave(); }
+        if (document.getElementById("inp_popup_title")) { const g = (id) => document.getElementById(id); if (g("inp_popup_title")) state.popupDraft.title = g("inp_popup_title").value.trim(); if (g("inp_msg_target")) state.popupDraft.targetBuilderId = g("inp_msg_target").value.trim() || "ALL"; if (g("inp_msg_text")) state.popupDraft.message = g("inp_msg_text").value; if (g("inp_popup_cta_text")) state.popupDraft.ctaText = g("inp_popup_cta_text").value.trim(); if (g("inp_popup_cta_url")) state.popupDraft.ctaUrl = g("inp_popup_cta_url").value.trim(); scheduleDebouncedSave(); }
+      } catch (_) {}
     });
 
     document.addEventListener("click", async (e) => {
@@ -1407,7 +1442,8 @@
         else if (act === "signout") signOutBuilder(); else if (act === "signin") openSignInModal(); else if (act === "reset") openResetPasswordModal(); else if (act === "close_modal") closeButtonModal();
         else if (act === "toggle_adv_pay") await toggleAdvertPayment(); else if (act === "toggle_pub_pay") await togglePublishPayment();
         else if (act === "pay_publish_paystack") await payOneTimePublishFee("paystack"); else if (act === "pay_publish_monnify") await payOneTimePublishFee("monnify"); else if (act === "owner_free_ad") await postOwnerFreeAdvert();
-        else if (act === "toggle_reg_pwd") { showRegPassword = !showRegPassword; window.applyAccessGateUI(); } else if (act === "register_builder") await submitBuilderRegistration(); else if (act === "submit_signin") await submitBuilderSignIn();
+        else if (act === "toggle_reg_pwd") { showRegPassword = !showRegPassword; const slot = document.getElementById("welcomeRegistrationSlot"); if (slot) { const reg = window.readRegistrationInputsFromDom(); draftPassword = reg.pwd; draftAgreed = reg.agreed; slot.innerHTML = buildBuilderRegistrationFormHtml(); window.syncRegistrationButtonState(); } }
+        else if (act === "register_builder") await submitBuilderRegistration(); else if (act === "submit_signin") await submitBuilderSignIn();
         else if (act === "send_reset_otp") { const email = (document.getElementById("rp_email")?.value || "").trim().toLowerCase(); if (!email) { setResult("warn", "Enter your registered email address."); return; } resetEmailDraft = email; const r = await callAuthEdge({ action: "request_reset_otp", email }); if (!r.ok) { setResult("warn", `OTP request failed: ${r.data?.reason || r.reason || "edge_required"}`); return; } resetOtpSent = true; resetVerified = false; setResult("info", `Verification OTP sent to ${email}. Enter OTP below.`); }
         else if (act === "verify_reset_otp") { const email = (document.getElementById("rp_email")?.value || resetEmailDraft || "").trim().toLowerCase(), otp = (document.getElementById("rp_otp")?.value || "").trim(), r = await callAuthEdge({ action: "verify_reset_otp", email, otp }); resetVerified = Boolean(r.ok && r.data?.verified); setResult(resetVerified ? "info" : "warn", resetVerified ? "OTP verified on server. Set your new password below." : `OTP verification failed: ${r.data?.reason || r.reason || "invalid_otp"}`); }
         else if (act === "toggle_reset_pwd") { showResetPassword = !showResetPassword; renderModalBody(); } else if (act === "save_reset_pwd") await saveResetPassword();
@@ -1418,289 +1454,113 @@
         else if (act === "copy_sig_key") { navigator.clipboard?.writeText(state.publishDraft.signingKey || "").catch(() => {}); setResult("info", "Signing Key copied."); }
         else if (act === "validate_url") await validateLiveUrl(); else if (act === "save_price") { syncPublishDraftFromDom(); saveState(); setResult("info", "Price saved."); } else if (act === "edit_price") { syncPublishDraftFromDom(); state.publishDraft.pricingMode = "paid"; saveState(); renderModalBody(); }
         else if (act === "rotate_shots") { syncPublishDraftFromDom(); state.publishDraft.screenshotRotation = (Number(state.publishDraft.screenshotRotation || 0) + 90) % 360; saveState(); renderModalBody(); }
-        else if (act === "cancel_edit") { state.editingAppId = null; renderModalBody(); } else if (act === "see_more_apps") { storeVisibleCount = state.apps.length; renderModalBody(); }
+        else if (act === "cancel_edit") { state.editingAppId = null; renderModalBody(); } else if (act === "see_more_apps") { storeVisibleCount += 6; renderModalBody(); }
         else if (act === "ad_tab_engine") { showAdvertHistory = false; renderModalBody(); } else if (act === "ad_tab_hist") { showAdvertHistory = true; renderModalBody(); }
         else if (act === "pay_paystack") await payAnnualAdvertSubscription("paystack"); else if (act === "pay_monnify") await payAnnualAdvertSubscription("monnify");
-        else if (act === "copy_link") { navigator.clipboard?.writeText(state.builderUniqueLink).catch(() => {}); setResult("info", "Link copied."); } else if (act === "add_shot") { syncPublishDraftFromDom(); state.publishDraft.screenshots.push(""); state.publishDraft.screenshotModes.push("code"); saveState(); renderModalBody(); }
-        else if (act === "test_supa") await window.testSupabaseUnifiedTable(); else if (act === "pull_supa") { const fl = await flushEdgeQueue(), p = await window.pullUnifiedFeedFromSupabase(); setResult("info", `Flushed ${fl.flushed} queued • Pulled: ${p.summary}`); }
-        else if (act === "install_pwa") { if (deferredPwaPrompt) { deferredPwaPrompt.prompt(); await deferredPwaPrompt.userChoice; deferredPwaPrompt = null; } else window.open(SKY_GITHUB_CONFIG.iosPwaUrl, "_blank", "noopener,noreferrer"); }
-        else if (act === "refresh_gh_release") { const r = await fetchGitHubLatestRelease(true); setResult("info", `GitHub Release: ${r.version} (${String(r.source).toUpperCase()}, ${r.assets.length} APK).`); }
-        else if (act === "audit") { if (!isCurrentUserOwner()) return; await runFull18ButtonAudit(); }
-      } catch (err) { setResult("warn", `Action guarded: ${err?.message || "Error"}`); }
+        else if (act === "copy_link") { navigator.clipboard?.writeText(state.builderUniqueLink).catch(() => {}); setResult("info", "Link copied."); }
+        else if (act === "refresh_gh_release") { await fetchGitHubLatestRelease(true); renderModalBody(); setResult("info", "GitHub release cache refreshed."); }
+        else if (act === "install_pwa") { if (deferredPwaPrompt) { deferredPwaPrompt.prompt(); await deferredPwaPrompt.userChoice.catch(() => {}); deferredPwaPrompt = null; setResult("info", "PWA install prompt shown."); } else setResult("info", "Use browser menu -> Add to Home Screen / Install App."); }
+        else if (act === "test_supa") await window.testSupabaseUnifiedTable(); else if (act === "pull_supa") { const p = await window.pullUnifiedFeedFromSupabase(); renderModalBody(); setResult("info", `Cloud sync: ${p.summary}`); } else if (act === "audit") await runFull18ButtonAudit();
+      } catch (err) { setResult("warn", `Action error: ${err?.message || "Unexpected error"}`); }
     });
 
-    window.addEventListener("keydown", (e) => { if (e.key === "Escape") closeButtonModal(); });
-
-    syncAllBuilderDashboardsUI();
-    updateAdvertPayUI();
-    flushEdgeQueue();
-    broadcastGlobalFeedToStore();
-    fetchGitHubLatestRelease(false);
-    pullUnifiedFeedFromSupabase().catch(() => {});
-  </script>
-
-  <script id="sky-v42-unified-button-policy">
-  (function () {
-    if (window.__skyV42UnifiedButtonPolicyApplied) return;
-    window.__skyV42UnifiedButtonPolicyApplied = true;
-
-    const busyFlags = { installPwa: false, refreshRelease: false };
-
-    function syncRoleVisibility() {
-      const unlocked = (typeof isBuilderUnlocked === "function") ? Boolean(isBuilderUnlocked()) : false;
-      const owner = (typeof isCurrentUserOwner === "function") ? Boolean(isCurrentUserOwner()) : false;
-      const tabAccd = document.getElementById("tabAccd");
-      const btnAudit = document.getElementById("btnAudit");
-      if (tabAccd) tabAccd.style.display = (unlocked && owner) ? "inline-flex" : "none";
-      if (btnAudit) btnAudit.style.display = (unlocked && owner) ? "inline-flex" : "none";
-      if (typeof syncBridgeOriginAndUI === "function") syncBridgeOriginAndUI();
-    }
-
-    const origApplyGate = window.applyAccessGateUI;
-    if (typeof origApplyGate === "function") {
-      window.applyAccessGateUI = function unifiedApplyAccessGateUI() {
-        origApplyGate.apply(this, arguments);
-        syncRoleVisibility();
-        if (typeof window.syncRegistrationButtonState === "function") {
-          window.syncRegistrationButtonState();
-        }
-      };
-    }
-
-    const origOpenPolicy = window.openPolicyModal;
-    if (typeof origOpenPolicy === "function") {
-      window.openPolicyModal = function unifiedOpenPolicyModal() {
-        origOpenPolicy.apply(this, arguments);
-        const bodyEl = document.getElementById("modalBody");
-        if (!bodyEl || bodyEl.querySelector('[data-sky-policy-pack="1"]')) return;
-        const pack = document.createElement("div");
-        pack.className = "form-card";
-        pack.setAttribute("data-sky-policy-pack", "1");
-        pack.style.marginTop = "12px";
-        pack.innerHTML =
-          "<h4>General Policy &amp; Store Status</h4>" +
-          "<div class='policy-box'>All 18 Builder/ACCD buttons and sub-pills are active. Local-only media requires HTTPS URLs for global cloud sync.</div>" +
-          "<div class='choice-row' style='margin-top:10px;'>" +
-          "<button type='button' class='btn primary' data-sky-unified='install_pwa'>Install App / PWA</button>" +
-          "<button type='button' class='btn gold' data-sky-unified='refresh_release'>Check Latest Release</button>" +
-          "</div>";
-        bodyEl.appendChild(pack);
-      };
-    }
-
-    document.addEventListener("click", async function unifiedPolicyClickHandler(ev) {
-      const btn = ev.target.closest("[data-sky-unified]");
-      if (!btn) return;
-      ev.preventDefault();
-      ev.stopPropagation();
-      const action = btn.getAttribute("data-sky-unified");
-      if (action === "install_pwa") {
-        if (busyFlags.installPwa) return;
-        busyFlags.installPwa = true;
+    (function initRealtimeEngine() {
+      if (window.__SKY_REALTIME_ENGINE_LOADED__) return;
+      window.__SKY_REALTIME_ENGINE_LOADED__ = true;
+      const CHANNEL_NAME = "sky-live-global-realtime-v1";
+      let broadcastChan = null, realtimePollTimer = null, ws = null, reconnectTimer = null, hbTimer = null, lastFeedSig = "";
+      function clearHeartbeatTimer() { if (hbTimer) { clearInterval(hbTimer); hbTimer = null; } }
+      function startHeartbeatTimer() {
+        clearHeartbeatTimer();
+        hbTimer = setInterval(() => {
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ topic: "phoenix", event: "heartbeat", payload: {}, ref: String(Date.now()) }));
+          }
+        }, 25000);
+      }
+      function computeFeedSig(rows) { return Array.isArray(rows) ? rows.map(r => `${r.record_id || r.id || ""}:${r.status || ""}:${r.updated_at || r.created_at || ""}`).join("|") : ""; }
+      function emitRealtimeEvent(name, detail) { try { window.dispatchEvent(new CustomEvent(name, { detail })); } catch (_) {} }
+      function broadcastRealtime(type, payload) {
+        const msg = { type, source: "BUILDER_POTTER", at: Date.now(), payload: payload || {} };
+        try { if (broadcastChan) broadcastChan.postMessage(msg); } catch (_) {}
+        try { localStorage.setItem("sky_realtime_signal_v1", JSON.stringify(msg)); } catch (_) {}
+      }
+      async function syncRealtimeNow(reason) {
+        if (isOrbitRunning) return;
         try {
-          if (deferredPwaPrompt) {
-            deferredPwaPrompt.prompt();
-            await deferredPwaPrompt.userChoice;
-            deferredPwaPrompt = null;
-          } else if (typeof SKY_GITHUB_CONFIG !== "undefined" && SKY_GITHUB_CONFIG.iosPwaUrl) {
-            window.open(SKY_GITHUB_CONFIG.iosPwaUrl, "_blank", "noopener,noreferrer");
+          const rows = typeof window.fetchGlobalFeed === "function" ? await window.fetchGlobalFeed() : [];
+          const sig = computeFeedSig(rows);
+          if (sig && sig !== lastFeedSig) {
+            lastFeedSig = sig;
+            if (typeof window.pullUnifiedFeedFromSupabase === "function") await window.pullUnifiedFeedFromSupabase();
+            if (!isUserTypingInWelcomeForm()) {
+              if (typeof syncAllBuilderDashboardsUI === "function") syncAllBuilderDashboardsUI();
+              if (typeof updateAdvertPayUI === "function") updateAdvertPayUI();
+              if (document.getElementById("buttonModal")?.classList.contains("open") && typeof renderModalBody === "function") renderModalBody();
+            }
+            emitRealtimeEvent("sky:realtime_update", { reason, count: rows.length, at: Date.now() });
           }
-        } finally {
-          busyFlags.installPwa = false;
-        }
-      } else if (action === "refresh_release") {
-        if (busyFlags.refreshRelease) return;
-        busyFlags.refreshRelease = true;
+        } catch (_) {}
+      }
+      function connectRealtimeSocket() {
         try {
-          if (typeof fetchGitHubLatestRelease === "function") {
-            const rel = await fetchGitHubLatestRelease(true);
-            if (typeof setResult === "function") {
-              setResult("info", "Release checked: " + (rel?.version || "Latest") + " (" + String(rel?.source || "OK").toUpperCase() + ").");
-            }
-          }
-        } finally {
-          busyFlags.refreshRelease = false;
+          const cfg = window.SKY_SUPABASE_CONFIG || {}, baseUrl = (cfg.url || DEFAULT_SUPABASE_URL || "").trim().replace(/\/+$/, ""), apiKey = (cfg.publishableKey || DEFAULT_SUPABASE_ANON_KEY || "").trim();
+          if (!baseUrl || !apiKey || typeof WebSocket === "undefined") return;
+          const wsUrl = baseUrl.replace(/^https?:\/\//i, "wss://") + `/realtime/v1/websocket?apikey=${encodeURIComponent(apiKey)}&vsn=1.0.0`;
+          clearHeartbeatTimer();
+          if (ws) { try { ws.onclose = null; ws.close(); } catch (_) {} ws = null; }
+          ws = new WebSocket(wsUrl);
+          ws.onopen = () => {
+            try { ws.send(JSON.stringify({ topic: "realtime:public:sky_store_global_feed", event: "phx_join", payload: { config: { broadcast: { ack: false, self: false }, presence: { key: "" }, postgres_changes: [{ event: "*", schema: "public", table: "sky_store_global_feed" }] } }, ref: "1" })); } catch (_) {}
+            startHeartbeatTimer();
+            emitRealtimeEvent("sky:realtime_ws_open", { channel: CHANNEL_NAME });
+          };
+          ws.onmessage = (evt) => {
+            try {
+              const data = JSON.parse(evt.data || "{}");
+              if (data.event === "postgres_changes" || data.event === "INSERT" || data.event === "UPDATE" || data.event === "DELETE") { lastFeedSig = ""; syncRealtimeNow("ws_postgres_change"); }
+            } catch (_) {}
+          };
+          ws.onerror = () => { clearHeartbeatTimer(); };
+          ws.onclose = () => {
+            clearHeartbeatTimer();
+            ws = null;
+            if (reconnectTimer) clearTimeout(reconnectTimer);
+            reconnectTimer = setTimeout(connectRealtimeSocket, 8000);
+          };
+        } catch (_) { clearHeartbeatTimer(); }
+      }
+      try { if (typeof BroadcastChannel !== "undefined") { broadcastChan = new BroadcastChannel(CHANNEL_NAME); broadcastChan.onmessage = (ev) => { const msg = ev?.data; if (!msg || msg.source === "BUILDER_POTTER") return; lastFeedSig = ""; syncRealtimeNow("broadcast_" + (msg.type || "sync")); }; } } catch (_) {}
+      window.addEventListener("storage", (ev) => { if (ev.key === "sky_realtime_signal_v1" || ev.key === "sky_store_global_feed_cache_v1") { lastFeedSig = ""; syncRealtimeNow("storage_event"); } });
+      document.addEventListener("visibilitychange", () => { if (!document.hidden) { lastFeedSig = ""; syncRealtimeNow("tab_visible"); } });
+      window.addEventListener("online", () => { lastFeedSig = ""; syncRealtimeNow("network_online"); connectRealtimeSocket(); });
+      window.addEventListener("beforeunload", () => { clearHeartbeatTimer(); if (reconnectTimer) clearTimeout(reconnectTimer); if (ws) { try { ws.onclose = null; ws.close(); } catch (_) {} } });
+      realtimePollTimer = setInterval(() => { if (!document.hidden) syncRealtimeNow("poll_25s"); }, 25000);
+      connectRealtimeSocket();
+      window.SKY_REALTIME = { channel: CHANNEL_NAME, syncNow: () => { lastFeedSig = ""; return syncRealtimeNow("manual"); }, broadcast: broadcastRealtime, stopHeartbeat: clearHeartbeatTimer };
+    })();
+
+    async function boot() {
+      pruneExpiredAdverts366();
+      syncAllBuilderDashboardsUI();
+      updateAdvertPayUI();
+      setInterval(() => {
+        const expired = pruneExpiredAdverts366();
+        if (expired.length && !isUserTypingInWelcomeForm()) {
+          saveState();
+          refreshUiAfterPayment();
+        }
+      }, 60 * 60 * 1000);
+      if (hasEdgeSession()) {
+        await window.pullUnifiedFeedFromSupabase();
+        if (!isUserTypingInWelcomeForm()) {
+          syncAllBuilderDashboardsUI();
+          updateAdvertPayUI();
         }
       }
-    }, true);
-
-    syncRoleVisibility();
-    if (typeof window.syncRegistrationButtonState === "function") {
-      window.syncRegistrationButtonState();
+      fetchGitHubLatestRelease(false).catch(() => {});
     }
-  })();
+    boot();
   </script>
-<script>
-(function () {
-  const ENDPOINT = "https://cdzskrxtbzniuwrjhfcs.supabase.co/functions/v1/clever-handler";
-  const BUILDER_ID = "BLD-10001";
-  const EMAIL = "skyappstore01@gmail.com";
-  const REPO_OWNER = "acbdset";
-  const REPO_NAME = "SKY-APP-STORE-BUILDER-POTTER-";
-
-  let cachedReleaseAssets = [];
-  let cachedReleaseTag = "Latest";
-
-  function getCanonicalStoreLink() {
-    const base = window.location.origin + window.location.pathname.replace(/\/?$/, "/");
-    return `${base}?builder=${encodeURIComponent(BUILDER_ID)}&studio=sky-app-store`;
-  }
-
-  function applyApprovalDom() {
-    const approved = localStorage.getItem("sky_owner_approved_" + BUILDER_ID) === "true";
-    const label = localStorage.getItem("sky_owner_label_" + BUILDER_ID) || "VERIFIED OWNER";
-    if (!approved) return;
-
-    document.querySelectorAll("*").forEach((el) => {
-      if (el.children.length === 0) {
-        const txt = (el.textContent || "").trim();
-        if (txt === "UNVERIFIED") el.textContent = label;
-        if (txt === "NO" && el.closest("#b_profile_card, .b_profile_card, [data-card='b_profile_card']")) {
-          el.textContent = "YES";
-        }
-        if (txt.includes("PENDING APPROVAL")) {
-          el.textContent = txt.replace("PENDING APPROVAL", "APPROVED");
-        }
-        if (txt.includes("ID PENDING")) {
-          el.textContent = txt.replace("ID PENDING", label);
-        }
-      }
-    });
-
-    document.querySelectorAll("input").forEach((inp) => {
-      if ((inp.value || "").includes("acbdset.github.io?builder=")) {
-        inp.value = getCanonicalStoreLink();
-      }
-    });
-  }
-
-  async function applyOwnerApprovalFromServer() {
-    try {
-      const res = await fetch(ENDPOINT, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "owner_auth", builder_id: BUILDER_ID, email: EMAIL })
-      });
-      const data = await res.json();
-      if (data && data.ok && data.id_approved) {
-        localStorage.setItem("sky_owner_approved_" + BUILDER_ID, "true");
-        localStorage.setItem("sky_owner_label_" + BUILDER_ID, data.verified_label || "VERIFIED OWNER");
-        applyApprovalDom();
-      }
-    } catch (err) {
-      console.warn("Owner approval sync skipped:", err);
-      applyApprovalDom();
-    }
-  }
-
-  async function fetchReleaseAssets() {
-    const apiUrl = `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/releases/latest`;
-    const res = await fetch(apiUrl, { headers: { Accept: "application/vnd.github+json" } });
-    if (!res.ok) throw new Error("Release fetch failed: " + res.status);
-    const rel = await res.json();
-    cachedReleaseTag = rel.tag_name || rel.name || "Latest";
-    cachedReleaseAssets = Array.isArray(rel.assets) ? rel.assets : [];
-    localStorage.setItem("sky_release_cache_" + BUILDER_ID, JSON.stringify({
-      tag: cachedReleaseTag,
-      assets: cachedReleaseAssets,
-      ts: Date.now()
-    }));
-    return { tag: cachedReleaseTag, assets: cachedReleaseAssets };
-  }
-
-  function triggerDirectDownload(asset) {
-    const a = document.createElement("a");
-    a.href = asset.browser_download_url;
-    a.download = asset.name || "sky-app-store-release";
-    a.rel = "noopener";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-  }
-
-  function wireDownloaderButtons() {
-    const buttons = Array.from(document.querySelectorAll("button, a"));
-
-    buttons.forEach((btn) => {
-      if (btn.dataset.skyWired === "1") return;
-      const text = (btn.textContent || "").trim();
-
-      if (text === "Open GitHub Releases Page") {
-        btn.dataset.skyWired = "1";
-        btn.textContent = "Download App Package (Direct)";
-        btn.addEventListener("click", async (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          btn.disabled = true;
-          const oldText = btn.textContent;
-          btn.textContent = "Preparing Download...";
-          try {
-            const { assets } = cachedReleaseAssets.length
-              ? { assets: cachedReleaseAssets }
-              : await fetchReleaseAssets();
-            const preferred = assets.find((x) => /\.(apk|aab|zip|exe|msi|dmg)$/i.test(x.name)) || assets[0];
-            if (preferred) {
-              triggerDirectDownload(preferred);
-              btn.textContent = `Downloading ${preferred.name}`;
-            } else {
-              btn.textContent = "No Binary Asset Yet";
-            }
-          } catch (_) {
-            const cached = JSON.parse(localStorage.getItem("sky_release_cache_" + BUILDER_ID) || "null");
-            if (cached && cached.assets && cached.assets[0]) {
-              triggerDirectDownload(cached.assets[0]);
-              btn.textContent = "Cached Download Started";
-            } else {
-              btn.textContent = "Offline — Retry Later";
-            }
-          } finally {
-            setTimeout(() => {
-              btn.disabled = false;
-              btn.textContent = oldText;
-            }, 2500);
-          }
-        }, true);
-      }
-
-      if (text === "Check Latest GitHub Release") {
-        btn.dataset.skyWired = "1";
-        btn.textContent = "Verify & Sync Download Engine";
-        btn.addEventListener("click", async (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          btn.disabled = true;
-          const oldText = btn.textContent;
-          btn.textContent = "Checking Engine...";
-          try {
-            const info = await fetchReleaseAssets();
-            btn.textContent = `Engine Ready (${info.tag} · ${info.assets.length} files)`;
-          } catch (_) {
-            btn.textContent = "Engine Cache Active";
-          } finally {
-            setTimeout(() => {
-              btn.disabled = false;
-              btn.textContent = oldText;
-            }, 2500);
-          }
-        }, true);
-      }
-    });
-  }
-
-  window.addEventListener("load", () => {
-    applyOwnerApprovalFromServer();
-    wireDownloaderButtons();
-  });
-
-  document.addEventListener("click", () => {
-    setTimeout(() => {
-      applyApprovalDom();
-      wireDownloaderButtons();
-    }, 200);
-  });
-})();
-</script>
-
-
 </body>
 </html>
