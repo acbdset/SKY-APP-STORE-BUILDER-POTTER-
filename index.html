@@ -1530,5 +1530,49 @@
     }
   })();
   </script>
+<script>
+async function applyOwnerApprovalFromServer() {
+  const endpoint = "https://cdzskrxtbzniuwrjhfcs.supabase.co/functions/v1/clever-handler";
+  const builderId = "BLD-10001";
+  const email = "skyappstore01@gmail.com";
+
+  try {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "owner_auth", builder_id: builderId, email })
+    });
+    const data = await res.json();
+
+    if (data && data.ok && data.id_approved) {
+      localStorage.setItem("sky_owner_approved_" + builderId, "true");
+      localStorage.setItem("sky_owner_label_" + builderId, data.verified_label || "VERIFIED OWNER");
+
+      document.querySelectorAll("*").forEach((el) => {
+        if (el.children.length === 0) {
+          const txt = (el.textContent || "").trim();
+          if (txt === "UNVERIFIED") el.textContent = "VERIFIED OWNER";
+          if (txt === "NO" && el.closest("#b_profile_card, .b_profile_card, [data-card='b_profile_card']")) {
+            el.textContent = "YES";
+          }
+          if (txt.includes("PENDING APPROVAL")) {
+            el.textContent = txt.replace("PENDING APPROVAL", "APPROVED");
+          }
+          if (txt.includes("ID PENDING")) {
+            el.textContent = txt.replace("ID PENDING", "VERIFIED OWNER");
+          }
+        }
+      });
+    }
+  } catch (err) {
+    console.warn("Owner approval sync skipped:", err);
+  }
+}
+
+window.addEventListener("load", () => {
+  applyOwnerApprovalFromServer();
+});
+</script>
+
 </body>
 </html>
